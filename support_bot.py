@@ -1,0 +1,597 @@
+"""
+🆘 YESsignals_support_bot - ТЕХНИЧЕСКАЯ ПОДДЕРЖКА
+Принимает чеки об оплате и вопросы от пользователей
+"""
+
+import os
+import logging
+from datetime import datetime
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
+
+# ================== НАСТРОЙКА ==================
+logging.basicConfig(
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.INFO
+)
+logger = logging.getLogger(__name__)
+
+# Токен из переменных окружения Render
+SUPPORT_BOT_TOKEN = os.getenv("SUPPORT_BOT_TOKEN")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))  # Берется ТОЛЬКО из переменных окружений
+
+print("=" * 60)
+print("🆘 ЗАПУСК YESsignals_support_bot")
+print("=" * 60)
+
+# ================== ВЕБ-СЕРВЕР ДЛЯ RENDER ==================
+def run_web_server():
+    """Простой веб-сервер для Render"""
+    import threading
+    from flask import Flask
+    from waitress import serve
+    
+    app = Flask(__name__)
+    
+    @app.route('/')
+    def home():
+        return "✅ YESsignals Support Bot активен!"
+    
+    @app.route('/health')
+    def health():
+        return "OK", 200
+    
+    # Запускаем в отдельном потоке
+    port = int(os.environ.get('PORT', 10000))
+    server_thread = threading.Thread(
+        target=lambda: serve(app, host='0.0.0.0', port=port),
+        daemon=True
+    )
+    server_thread.start()
+    print(f"🌐 Веб-сервер запущен на порту {port}")
+
+# ================== КОМАНДЫ ==================
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Приветственное сообщение"""
+    user = update.effective_user
+    
+    # Логируем обращение (без ID админа в логах)
+    if str(user.id) != str(ADMIN_ID):
+        logger.info(f"🆘 Обращение от {user.id} (@{user.username})")
+    else:
+        logger.info("👑 Администратор вошел в бота поддержки")
+    
+    welcome_text = f"""
+🆘 **Техническая поддержка YESsignals**
+
+Здравствуйте, {user.first_name}! Я бот поддержки.
+
+📋 **Я могу помочь с:**
+• Техническими проблемами с YESsignals_bot
+• Вопросами по оплате и подписке  
+• Активацией премиум доступа
+• Любыми другими вопросами
+
+💡 **Для быстрого решения:**
+1. Опишите вашу проблему подробно
+2. Укажите ваш ID: `{user.id}`
+3. Приложите скриншот если есть
+
+⏰ **Время ответа:** до 15 минут
+
+⚠️ **Администрация не предоставляет финансовых консультаций.**
+Все решения о сделках вы принимаете самостоятельно.
+"""
+    
+    keyboard = [
+        [InlineKeyboardButton("💳 Оплата подписки", callback_data="payment_info")],
+        [InlineKeyboardButton("📋 Частые вопросы", callback_data="faq")],
+        [InlineKeyboardButton("🔧 Тех. проблемы", callback_data="tech_issues")],
+        [InlineKeyboardButton("📞 Связь с админом", callback_data="contact_admin")]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    await update.message.reply_text(welcome_text, reply_markup=reply_markup)
+    
+    # Уведомляем администратора (если это не сам админ)
+    if str(user.id) != str(ADMIN_ID) and ADMIN_ID != 0:
+        try:
+            admin_text = f"""
+🔔 **НОВОЕ ОБРАЩЕНИЕ В ПОДДЕРЖКУ**
+
+👤 **Пользователь начал диалог:**
+Имя: {user.first_name} {user.last_name or ''}
+ID: `{user.id}`
+Username: @{user.username or 'нет'}
+
+🕒 Время: {datetime.now().strftime('%H:%M %d.%m.%Y')}
+
+💬 **Для ответа используйте:**
+`/reply {user.id} ваш ответ`
+"""
+            
+            await context.bot.send_message(
+                chat_id=ADMIN_ID,
+                text=admin_text
+            )
+            
+            logger.info(f"✅ Уведомление отправлено администратору")
+            
+        except Exception as e:
+            logger.error(f"❌ Ошибка уведомления: {e}")
+
+async def forward_to_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Пересылка сообщения администратору"""
+    user = update.effective_user
+    message = update.message
+    
+    # Не пересылаем сообщения от самого админа
+    if str(user.id) == str(ADMIN_ID):
+        return
+    
+    logger.info(f"📨 Сообщение от {user.id}: {message.text[:50]}...")
+    
+    try:
+        # Подтверждение пользователю
+        await message.reply_text(
+            "✅ Ваше сообщение получено! Администратор свяжется с вами в течение 15 минут."
+        )
+        
+        # Пересылаем сообщение администратору
+        await message.forward(chat_id=ADMIN_ID)
+        
+        # Дополнительная информация админу
+        admin_info = f"""
+👤 **Сообщение от пользователя:**
+Имя: {user.first_name} {user.last_name or ''}
+ID: `{user.id}`
+Username: @{user.username or 'нет'}
+
+🕒 Время: {message.date.strftime('%H:%M %d.%m.%Y')}
+
+💬 **Для ответа:**
+`/reply {user.id} ваш текст`
+"""
+        
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=admin_info
+        )
+        
+        logger.info(f"✅ Сообщение переслано администратору")
+        
+    except Exception as e:
+        logger.error(f"❌ Ошибка пересылки: {e}")
+        await message.reply_text("❌ Произошла ошибка при отправке сообщения.")
+
+async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработка фотографий (скриншоты оплаты)"""
+    user = update.effective_user
+    message = update.message
+    
+    # Не обрабатываем фото от админа
+    if str(user.id) == str(ADMIN_ID):
+        return
+    
+    logger.info(f"📸 Фото от {user.id}")
+    
+    try:
+        # Подтверждение пользователю
+        await message.reply_text(
+            "✅ Скриншот получен! Администратор проверит его в течение 15 минут."
+        )
+        
+        # Пересылаем фото администратору
+        await message.forward(chat_id=ADMIN_ID)
+        
+        # Если есть подпись
+        if message.caption:
+            caption_msg = f"📝 **Подпись к скриншоту:**\n{message.caption}\n\n👤 От: {user.first_name} (ID: {user.id})"
+            await context.bot.send_message(
+                chat_id=ADMIN_ID,
+                text=caption_msg
+            )
+        
+        # Уведомление администратора
+        admin_notification = f"""
+📸 **ПОЛУЧЕН СКРИНШОТ ОПЛАТЫ**
+
+👤 **От пользователя:**
+Имя: {user.first_name} {user.last_name or ''}
+ID: `{user.id}`
+Username: @{user.username or 'нет'}
+
+🕒 Время: {datetime.now().strftime('%H:%M %d.%m.%Y')}
+
+💬 **Для ответа:**
+`/reply {user.id} ваш текст`
+"""
+        
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=admin_notification
+        )
+        
+        logger.info(f"✅ Фото переслано администратору")
+        
+    except Exception as e:
+        logger.error(f"❌ Ошибка пересылки фото: {e}")
+
+async def admin_reply_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Команда для ответа от администратора"""
+    user_id = update.effective_user.id
+    
+    if ADMIN_ID == 0 or user_id != ADMIN_ID:
+        await update.message.reply_text("❌ Команда не найдена.")
+        return
+    
+    if not context.args or len(context.args) < 2:
+        await update.message.reply_text(
+            "❌ **Использование:** `/reply <user_id> <сообщение>`\n\n"
+            "**Пример:**\n"
+            "`/reply 123456789 Ваша подписка активирована!`\n\n"
+            "💡 Укажите ID пользователя и текст ответа."
+        )
+        return
+    
+    try:
+        target_user_id = int(context.args[0])
+        message_text = ' '.join(context.args[1:])
+        
+        # Отправляем сообщение пользователю
+        await context.bot.send_message(
+            chat_id=target_user_id,
+            text=f"💬 **Ответ от поддержки YESsignals:**\n\n{message_text}\n\n_Вы можете продолжить диалог в этом чате_"
+        )
+        
+        # Подтверждение администратору
+        await update.message.reply_text(f"✅ Ответ отправлен пользователю {target_user_id}")
+        
+        # Логируем (без сохранения ID админа)
+        logger.info(f"📤 Ответ отправлен пользователю {target_user_id}")
+        
+    except Exception as e:
+        error_msg = f"❌ Не удалось отправить сообщение: {e}"
+        await update.message.reply_text(error_msg)
+        logger.error(error_msg)
+
+async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработка документов"""
+    user = update.effective_user
+    message = update.message
+    
+    if str(user.id) == str(ADMIN_ID):
+        return
+    
+    logger.info(f"📄 Документ от {user.id}")
+    
+    try:
+        await message.reply_text(
+            "✅ Документ получен! Администратор проверит его в течение 15 минут."
+        )
+        
+        await message.forward(chat_id=ADMIN_ID)
+        
+        admin_notification = f"""
+📄 **ПОЛУЧЕН ДОКУМЕНТ**
+
+👤 **От пользователя:**
+Имя: {user.first_name} {user.last_name or ''}
+ID: `{user.id}`
+
+📋 **Файл:** {message.document.file_name}
+
+🕒 Время: {datetime.now().strftime('%H:%M %d.%m.%Y')}
+"""
+        
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=admin_notification
+        )
+        
+    except Exception as e:
+        logger.error(f"Ошибка документа: {e}")
+
+# ================== ИНФОРМАЦИОННЫЕ КНОПКИ ==================
+async def handle_payment_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Информация об оплате"""
+    query = update.callback_query
+    await query.answer()
+    
+    payment_text = """
+💳 **Информация об оплате подписки YESsignals**
+
+💰 **Реквизиты для оплаты:**
+**USDT (TRC20):** `TF33keB2N3P226zxFfESVCvXCFQMjnMXQh`
+
+💎 **Стоимость подписки:**
+• 30 дней - 9 USDT
+
+📋 **Процесс оплаты и активации:**
+1. Отправьте 9 USDT на указанный адрес
+2. Сохраните скриншот/чек транзакции
+3. Отправьте скриншот в этот чат
+4. Укажите ваш ID (команда /start покажет его)
+5. Ожидайте активации (до 15 минут)
+
+⚡ **После активации:**
+• Вы получите уведомление в основном боте @YESsignals_bot
+• Премиум доступ будет активен 30 дней
+• Автоматическое отключение по истечении срока
+
+⚠️ **Важно:**
+• Оплата только в USDT (TRC20)
+• Сохраняйте скриншот до подтверждения активации
+• Активация в рабочее время (до 15 минут)
+"""
+    
+    await query.message.reply_text(payment_text)
+
+async def handle_faq(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Частые вопросы"""
+    query = update.callback_query
+    await query.answer()
+    
+    faq_text = """
+❓ **Частые вопросы:**
+
+🤖 **Бот @YESsignals_bot не отвечает:**
+• Перезапустите бота командой /start
+• Проверьте подключение к интернету
+• Убедитесь что бот не заблокирован
+
+💎 **Не приходят сигналы:**
+• Проверьте лимит бесплатных сигналов (1 в день)
+• Убедитесь что активирована премиум подписка
+• Используйте команду /signals в основном боте
+
+⏰ **Подписка не активирована:**
+• Отправьте скриншот оплаты в этот чат
+• Укажите ваш ID (команда /start)
+• Ожидайте до 15 минут
+• Напишите если прошло больше времени
+
+📱 **Другие проблемы:**
+Опишите подробно вашу проблему в этом чате.
+Укажите ваш ID для быстрого решения.
+
+⚠️ **Примечание:**
+Администрация не несет ответственности за торговые решения пользователей.
+"""
+    
+    await query.message.reply_text(faq_text)
+
+async def handle_tech_issues(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Технические проблемы"""
+    query = update.callback_query
+    await query.answer()
+    
+    tech_text = """
+🔧 **Решение технических проблем:**
+
+🔄 **Бот не запускается:**
+1. Удалите бота из списка чатов
+2. Найдите @YESsignals_bot заново
+3. Нажмите START
+
+📱 **Не приходят уведомления:**
+• Проверьте настройки уведомлений Telegram
+• Убедитесь что бот не в режиме "Не беспокоить"
+• Перезагрузите приложение Telegram
+
+💾 **Ошибки в работе:**
+• Сообщите ваш ID (команда /start)
+• Опишите что именно не работает
+• Приложите скриншот ошибки если есть
+
+📞 **Срочная помощь:**
+Если проблема критическая, опишите ее здесь.
+Укажите "СРОЧНО" в начале сообщения.
+
+⏰ **Время решения:**
+• Простые вопросы: до 15 минут
+• Технические проблемы: до 1 часа
+• Срочные вопросы: приоритетно
+"""
+    
+    await query.message.reply_text(tech_text)
+
+async def handle_contact_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Связь с админом"""
+    query = update.callback_query
+    await query.answer()
+    
+    contact_text = """
+📞 **Связь с администрацией**
+
+💬 **Как связаться:**
+1. Напишите ваш вопрос в этот чат
+2. Дождитесь ответа администратора
+3. Для срочных вопросов укажите "СРОЧНО"
+
+⏰ **Время ответа:**
+• Обычные вопросы: до 15 минут
+• Вопросы по оплате: приоритетно
+• Технические проблемы: до 1 часа
+
+⚠️ **Правила общения:**
+• Будьте вежливы и конкретны
+• Указывайте ваш ID при обращении
+• Прикладывайте скриншоты если нужно
+• Один вопрос - одно сообщение
+
+🔒 **Конфиденциальность:**
+• Ваши данные защищены
+• Админ ID не разглашается
+• История переписки сохраняется
+
+📋 **Что решаем:**
+• Проблемы с доступом к боту
+• Вопросы по оплате подписки
+• Технические неполадки
+• Другие вопросы по работе сервиса
+"""
+    
+    await query.message.reply_text(contact_text)
+
+# ================== СЛУЖЕБНЫЕ КОМАНДЫ ==================
+async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Статистика поддержки"""
+    user_id = update.effective_user.id
+    
+    if ADMIN_ID == 0 or user_id != ADMIN_ID:
+        await update.message.reply_text("❌ Команда не найдена.")
+        return
+    
+    stats_text = f"""
+📊 **СТАТИСТИКА ПОДДЕРЖКИ YESsignals**
+
+🤖 **Бот поддержки:** @YESsignals_support_bot
+👑 **Админ система:** ✅ Активна
+🔒 **Защита админа:** ✅ Включена
+
+💡 **Информация:**
+• Все сообщения пользователей пересылаются вам
+• Используйте /reply для ответов
+• Админ ID скрыт от пользователей
+
+⚡ **Быстрые команды:**
+• `/reply <id> <текст>` - ответить пользователю
+• `/start` - информация о боте
+• `/stats` - эта статистика
+
+🛡️ **Безопасность:**
+• Пользователи не видят ваш ID
+• Вся связь через бота
+• Логирование включено
+"""
+    
+    await update.message.reply_text(stats_text)
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Помощь по командам"""
+    user_id = update.effective_user.id
+    
+    if ADMIN_ID != 0 and user_id == ADMIN_ID:
+        text = """
+🆘 **ПОМОЩЬ ДЛЯ АДМИНИСТРАТОРА:**
+
+👑 **Админ команды:**
+• `/reply <user_id> <текст>` - ответить пользователю
+• `/stats` - статистика поддержки
+• `/help` - эта справка
+
+📋 **Как работает бот:**
+• Все сообщения пользователей пересылаются вам
+• Фото/документы тоже пересылаются
+• Используйте /reply для ответов
+
+💡 **Советы:**
+• Сохраняйте скриншоты оплаты
+• Отвечайте в течение 15 минут
+• Будьте вежливы с пользователями
+
+🔒 **Безопасность:**
+• Ваш ID скрыт от пользователей
+• Вся связь через бота
+• Не сообщайте личную информацию
+"""
+    else:
+        text = """
+🆘 **ПОМОЩЬ ДЛЯ ПОЛЬЗОВАТЕЛЕЙ:**
+
+💬 **Как получить помощь:**
+1. Напишите ваш вопрос в чат
+2. Приложите скриншот если нужно
+3. Укажите ваш ID если спрашиваете о подписке
+
+📞 **Что мы решаем:**
+• Проблемы с ботом @YESsignals_bot
+• Вопросы по оплате подписки
+• Активацию премиум доступа
+• Технические неполадки
+
+⏰ **Время ответа:** до 15 минут
+
+⚠️ **Важно:**
+Администрация не предоставляет финансовых консультаций.
+"""
+    
+    await update.message.reply_text(text)
+
+# ================== ОСНОВНОЙ ОБРАБОТЧИК ==================
+async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик текстовых сообщений"""
+    user = update.effective_user
+    
+    # Если это админ и нет команды - игнорируем
+    if str(user.id) == str(ADMIN_ID) and ADMIN_ID != 0:
+        if update.message.text and update.message.text.startswith('/'):
+            return  # Команды обрабатываются отдельно
+        # Админ может просто писать, это не пересылается
+    
+    # Пересылаем сообщения от обычных пользователей
+    if update.message.text and not update.message.text.startswith('/'):
+        await forward_to_admin(update, context)
+
+# ================== ЗАПУСК ==================
+def main():
+    """Запуск бота поддержки"""
+    # Запускаем веб-сервер для Render
+    run_web_server()
+    
+    print("🚀 Бот поддержки запускается...")
+    
+    if not SUPPORT_BOT_TOKEN:
+        logger.error("❌ SUPPORT_BOT_TOKEN не найден!")
+        print("⚠️ Добавьте SUPPORT_BOT_TOKEN в переменные окружения Render")
+        return
+    
+    if ADMIN_ID == 0:
+        logger.warning("⚠️ ADMIN_ID не настроен. Админ-функции недоступны.")
+        print("ℹ️ Админ-функции: отключены (ADMIN_ID не настроен)")
+    else:
+        print(f"👑 Админ-система: активна (ID скрыт)")
+    
+    try:
+        application = Application.builder().token(SUPPORT_BOT_TOKEN).build()
+        
+        # Команды
+        application.add_handler(CommandHandler("start", start_command))
+        application.add_handler(CommandHandler("help", help_command))
+        
+        # Админ-команды (только если ADMIN_ID настроен)
+        if ADMIN_ID != 0:
+            application.add_handler(CommandHandler("reply", admin_reply_command))
+            application.add_handler(CommandHandler("stats", stats_command))
+        
+        # Callback кнопки
+        application.add_handler(CallbackQueryHandler(handle_payment_info, pattern="payment_info"))
+        application.add_handler(CallbackQueryHandler(handle_faq, pattern="faq"))
+        application.add_handler(CallbackQueryHandler(handle_tech_issues, pattern="tech_issues"))
+        application.add_handler(CallbackQueryHandler(handle_contact_admin, pattern="contact_admin"))
+        
+        # Сообщения
+        application.add_handler(MessageHandler(filters.PHOTO, handle_photo))
+        application.add_handler(MessageHandler(filters.Document.ALL, handle_document))
+        application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_message))
+        
+        print("✅ Бот поддержки готов к работе!")
+        print(f"🤖 Бот: @YESsignals_support_bot")
+        print(f"🔗 Основной бот: @YESsignals_bot")
+        print(f"💎 Стоимость подписки: 9 USDT")
+        print(f"🛡️ Защита админа: ✅ Включена")
+        print("=" * 60)
+        
+        application.run_polling(
+            poll_interval=3.0,
+            timeout=30,
+            drop_pending_updates=True
+        )
+        
+    except Exception as e:
+        logger.error(f"❌ Критическая ошибка: {e}")
+        print(f"🔧 Проверьте токен бота и настройки")
+
+if __name__ == "__main__":
+    main()
